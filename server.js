@@ -110,17 +110,33 @@ async function fillSizes(items) {
   }));
 }
 
+// La portada se descarga aquí (varias plataformas bloquean el enlace directo o lo hacen caducar) y viaja como data URL:
+// así la galería la guarda en el dispositivo y se ve también sin conexión.
+async function fetchThumb(url) {
+  if (!/^https:\/\//.test(url || '')) return '';
+  try {
+    const res = await request(url, { headers: { 'User-Agent': config.userAgent, Accept: 'image/*' }, timeoutMs: 5000 });
+    const type = String(res.headers['content-type'] || '').split(';')[0];
+    if (res.statusCode !== 200 || !/^image\/(jpeg|png|webp)$/.test(type)) { res.resume(); return ''; }
+    const chunks = [];
+    let n = 0;
+    for await (const c of res) { chunks.push(c); n += c.length; if (n > 250_000) { res.destroy(); return ''; } }
+    return `data:${type};base64,${Buffer.concat(chunks).toString('base64')}`;
+  } catch (e) { return ''; }
+}
+
 async function extract(url, platform) {
   let data;
   const fallback = PHOTO_FALLBACK[platform];
-  if (!fallback) return fromYtDlp(url, platform);
-  try { data = await fromYtDlp(url, platform); }
+  if (!fallback) data = await fromYtDlp(url, platform);   // TikTok y YouTube: sin respaldo de fotos, pero también reciben tamaños y portada
+  else try { data = await fromYtDlp(url, platform); }
   catch (first) {
     if (first.code !== 'extractor_failed' && first.code !== 'no_formats') throw first;
     try { data = await fallback(url); }
     catch (e) { throw e.code === 'no_media' ? first : e; }   // si tampoco hay fotos, se informa el error original
   }
-  await fillSizes(data.items);
+  const [, thumbData] = await Promise.all([fillSizes(data.items), fetchThumb(data.thumb)]);
+  data.thumbData = thumbData;
   return data;
 }
 
@@ -146,7 +162,7 @@ app.post('/extract', extractLimit, async (req, res) => {
   const base = config.publicUrl || `${req.protocol}://${req.get('host')}`;
   res.setHeader('Cache-Control', 'no-store');
   res.json({
-    ok: true, platform: target.platform, contentKind: data.contentKind, title: data.title, author: data.author, thumb: data.thumb,
+    ok: true, platform: target.platform, contentKind: data.contentKind, title: data.title, author: data.author, thumb: data.thumb, thumbData: data.thumbData || '',
     formats: data.items.map((item) => {
       const id = store.add({ ...item, title: data.title });
       return { id: item.id, type: item.type, label: item.label, ext: item.ext, size: item.size, fileUrl: `${base}/file/${id}` };

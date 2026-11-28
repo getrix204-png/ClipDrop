@@ -115,9 +115,9 @@
         .cd-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:2.25rem;height:2.25rem;border-radius:.75rem;background:#161C28;border:1px solid #232D3F;color:#E5E7EB;transition:transform .15s,border-color .2s}
         .cd-icon-btn:active{transform:scale(.92)}
         .cd-icon-btn.on{background-image:linear-gradient(90deg,var(--cd-a),var(--cd-b));color:#fff;border-color:transparent}
-        .cd-view-grid.cd-video{display:grid;grid-template-columns:repeat(2,1fr);gap:.75rem}
-        .cd-view-grid.cd-photo{display:grid;grid-template-columns:repeat(3,1fr);gap:.4rem}
-        @media(min-width:640px){.cd-view-grid.cd-video{grid-template-columns:repeat(3,1fr)}.cd-view-grid.cd-photo{grid-template-columns:repeat(4,1fr)}}
+        .gal-video.cd-view-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:.75rem}
+        .gal-photo.cd-view-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:.4rem}
+        @media(min-width:640px){.gal-video.cd-view-grid{grid-template-columns:repeat(3,1fr)}.gal-photo.cd-view-grid{grid-template-columns:repeat(4,1fr)}}
         .cd-view-list{display:flex;flex-direction:column;gap:.6rem}
         .cd-card{background:linear-gradient(180deg,#171E2B,#121823);border:1px solid #232D3F;border-radius:1.1rem;overflow:hidden;box-shadow:0 8px 24px -14px rgba(0,0,0,.7);transition:transform .2s,border-color .2s,box-shadow .2s;content-visibility:auto;contain-intrinsic-size:auto 260px}
         .cd-card:active{transform:scale(.985)}
@@ -178,7 +178,27 @@
         .cd-lb-stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none}
         .cd-lb-stage img{max-width:100%;max-height:100%;object-fit:contain;user-select:none;will-change:transform}
         .cd-lb-nav{position:absolute;top:50%;transform:translateY(-50%);width:2.6rem;height:2.6rem;border-radius:50%;background:rgba(255,255,255,.1);color:#fff;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(6px)}
-        @media(prefers-reduced-motion:reduce){.cd-card-in{animation:none}.cd-sheet,.cd-tab-ind,.cd-lb,.cd-sheet-back{transition:none}.cd-audio.playing .cd-note,.cd-skel{animation:none}}
+                .cd-disc{position:relative;flex:none;width:3.6rem;height:3.6rem;border-radius:50%;overflow:hidden;border:2px solid #2B3647;box-shadow:0 8px 20px -8px rgba(124,58,237,.6);background:#0B0F17;animation:cdSpin 7s linear infinite;animation-play-state:paused}
+        .cd-disc img{width:100%;height:100%;object-fit:cover;display:block}
+        .cd-disc::before{content:"";position:absolute;inset:0;border-radius:50%;background:repeating-radial-gradient(circle,rgba(255,255,255,.07) 0 1px,transparent 1px 4px);pointer-events:none}
+        .cd-disc::after{content:"";position:absolute;inset:36%;border-radius:50%;background:#0B0F17;border:2px solid rgba(255,255,255,.22)}
+        .cd-audio.playing .cd-disc{animation-play-state:running}
+        @keyframes cdSpin{to{transform:rotate(360deg)}}
+        .cd-rt{flex:none;display:inline-flex;align-items:center;gap:.4rem;padding:.45rem .75rem;border-radius:.75rem;font-size:12px;font-weight:700;background:#232D3F;color:#D1D5DB;transition:background .2s,transform .15s}
+        .cd-rt:active{transform:scale(.94)}
+        .cd-rt.on{background-image:linear-gradient(90deg,var(--cd-a),var(--cd-b));color:#fff}
+        .cd-rs{display:inline-block;border:1.5px solid currentColor;border-radius:2px}
+        .cd-crop{position:absolute;border:2px solid #fff;box-shadow:0 0 0 9999px rgba(0,0,0,.6);cursor:move;touch-action:none}
+        .cd-crop::before,.cd-crop::after{content:"";position:absolute;pointer-events:none}
+        .cd-crop::before{left:33.33%;right:33.33%;top:0;bottom:0;border-left:1px solid rgba(255,255,255,.35);border-right:1px solid rgba(255,255,255,.35)}
+        .cd-crop::after{top:33.33%;bottom:33.33%;left:0;right:0;border-top:1px solid rgba(255,255,255,.35);border-bottom:1px solid rgba(255,255,255,.35)}
+        .cd-h{position:absolute;width:30px;height:30px;margin:-15px 0 0 -15px;touch-action:none}
+        .cd-h::after{content:"";position:absolute;left:50%;top:50%;width:13px;height:13px;margin:-6.5px 0 0 -6.5px;border-radius:50%;background:#fff;box-shadow:0 0 0 2px rgba(0,0,0,.45)}
+        .cd-h[data-h=nw]{left:0;top:0}.cd-h[data-h=n]{left:50%;top:0}.cd-h[data-h=ne]{left:100%;top:0}.cd-h[data-h=e]{left:100%;top:50%}
+        .cd-h[data-h=se]{left:100%;top:100%}.cd-h[data-h=s]{left:50%;top:100%}.cd-h[data-h=sw]{left:0;top:100%}.cd-h[data-h=w]{left:0;top:50%}
+        .cd-crop.locked .cd-h[data-h=n],.cd-crop.locked .cd-h[data-h=e],.cd-crop.locked .cd-h[data-h=s],.cd-crop.locked .cd-h[data-h=w]{display:none}
+        .cd-crop-info{position:absolute;left:.35rem;top:.35rem;font-size:10px;font-weight:700;color:#fff;background:rgba(0,0,0,.65);padding:.1rem .5rem;border-radius:999px;white-space:nowrap;pointer-events:none}
+        @media(prefers-reduced-motion:reduce){.cd-card-in{animation:none}.cd-sheet,.cd-tab-ind,.cd-lb,.cd-sheet-back{transition:none}.cd-audio.playing .cd-note,.cd-skel,.cd-disc{animation:none}}
         .cd-plat{display:inline-flex;align-items:center;gap:.35rem;padding:.3rem .65rem;border-radius:999px;border:1px solid #232D3F;background:#0B0F17;font-size:10px;font-weight:600;color:#9CA3AF;transition:border-color .25s,box-shadow .25s,color .25s}
         .cd-plat.active{color:#fff;border-color:rgba(var(--g-rgb),.85);box-shadow:0 0 16px -4px rgba(var(--g-rgb),.75)}
         .cd-soon{display:inline-flex;align-items:center;gap:.25rem;padding:.1rem .5rem;border-radius:999px;border:1px solid rgba(251,191,36,.35);background:rgba(251,191,36,.12);color:#FCD34D;font-size:9px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}
@@ -743,7 +763,7 @@
             <p id="mediaNote" class="hidden text-[11px] text-amber-400">Elemento de ejemplo: no tiene archivo guardado.</p>
 
             <div id="videoPlayerBox" class="hidden w-full aspect-video bg-black rounded-2xl overflow-hidden border border-brand-border">
-                <video id="mainVideo" controls playsinline class="w-full h-full object-contain"></video>
+                <video id="mainVideo" controls playsinline disablepictureinpicture controlslist="nodownload noremoteplayback" class="w-full h-full object-contain"></video>
             </div>
 
             <div id="audioPlayerBox" class="hidden py-6 space-y-4">
@@ -756,23 +776,32 @@
             </div>
 
             <div id="photoCropperBox" class="hidden space-y-3">
-                <div id="cropArea" class="flex justify-center bg-black/60 rounded-2xl border border-brand-border p-2">
-                    <div id="cropBox" class="relative overflow-hidden rounded-lg touch-none cursor-grab">
-                        <img id="cropTargetImg" alt="" draggable="false" class="w-full h-full object-cover select-none pointer-events-none">
+                <div id="cropArea" class="relative flex justify-center items-center overflow-hidden bg-black/60 rounded-2xl border border-brand-border p-2" style="min-height:12rem">
+                    <div id="cropStage" class="relative select-none touch-none" style="width:0;height:0">
+                        <img id="cropTargetImg" alt="" draggable="false" class="block w-full h-full pointer-events-none select-none">
+                        <div id="cropFrame" class="cd-crop" data-h="move">
+                            <i class="cd-h" data-h="nw"></i><i class="cd-h" data-h="n"></i><i class="cd-h" data-h="ne"></i><i class="cd-h" data-h="e"></i>
+                            <i class="cd-h" data-h="se"></i><i class="cd-h" data-h="s"></i><i class="cd-h" data-h="sw"></i><i class="cd-h" data-h="w"></i>
+                            <span id="cropInfo" class="cd-crop-info"></span>
+                        </div>
                     </div>
                 </div>
-                <p class="text-[10px] text-gray-500 text-center">Arrastra la imagen para encuadrar</p>
-                <div class="text-left space-y-1.5">
-                    <label class="text-[11px] font-bold text-gray-400 uppercase">Recortar para redes:</label>
+                <p class="text-[10px] text-gray-500 text-center">Arrastra el recuadro para moverlo y los puntos para cambiar su tamaño</p>
+                <div class="space-y-1.5">
+                    <div class="text-[11px] font-bold text-gray-400 uppercase tracking-wider">Proporción</div>
                     <div id="ratioBtns" class="flex gap-2 overflow-x-auto pb-1">
-                        <button data-ratio="1:1" data-action="setRatio" data-arg="1:1" class="shrink-0 px-2.5 py-1 rounded-lg text-xs font-semibold bg-brand-border">1:1 Square</button>
-                        <button data-ratio="9:16" data-action="setRatio" data-arg="9:16" class="shrink-0 px-2.5 py-1 rounded-lg text-xs font-semibold bg-brand-border">9:16 TikTok</button>
-                        <button data-ratio="16:9" data-action="setRatio" data-arg="16:9" class="shrink-0 px-2.5 py-1 rounded-lg text-xs font-semibold bg-brand-border">16:9 YouTube</button>
+                        <button class="cd-rt on" data-ratio="free" data-action="setRatio" data-arg="free"><i class="cd-rs" style="width:14px;height:11px;border-style:dashed"></i> Libre</button>
+                        <button class="cd-rt" data-ratio="1:1" data-action="setRatio" data-arg="1:1"><i class="cd-rs" style="width:12px;height:12px"></i> 1:1</button>
+                        <button class="cd-rt" data-ratio="3:4" data-action="setRatio" data-arg="3:4"><i class="cd-rs" style="width:10px;height:13px"></i> 3:4</button>
+                        <button class="cd-rt" data-ratio="4:3" data-action="setRatio" data-arg="4:3"><i class="cd-rs" style="width:14px;height:10px"></i> 4:3</button>
+                        <button class="cd-rt" data-ratio="16:9" data-action="setRatio" data-arg="16:9"><i class="cd-rs" style="width:16px;height:9px"></i> 16:9</button>
+                        <button class="cd-rt" data-ratio="9:16" data-action="setRatio" data-arg="9:16"><i class="cd-rs" style="width:9px;height:16px"></i> 9:16</button>
                     </div>
                 </div>
-                <button data-action="saveCrop" class="w-full py-2.5 cd-grad-bg text-white font-bold text-xs rounded-xl">
-                    Guardar Recorte
-                </button>
+                <div class="flex gap-2">
+                    <button data-action="cropReset" class="px-4 py-2.5 bg-brand-border hover:bg-gray-700 text-xs font-bold rounded-xl transition-all">Restablecer</button>
+                    <button data-action="saveCrop" class="flex-1 py-2.5 cd-grad-bg text-white font-bold text-xs rounded-xl">Guardar recorte</button>
+                </div>
             </div>
         </div>
     </div>

@@ -270,7 +270,7 @@ async function extractInfo(url, platform, short) {
 }
 
 function renderFormats(m) {
-    document.getElementById('resThumb').src = m.thumb || placeholderThumb('video');
+    document.getElementById('resThumb').src = m.thumbData || m.thumb || placeholderThumb('video');
     document.getElementById('resTitle').textContent = m.title;
     document.getElementById('resAuthor').textContent = (m.author || '') + ' • ' + (m.short ? 'YouTube Shorts' : PLATFORM_NAMES[m.platform] || 'Enlace');
     const groups = [['video', 'fa-video', 'Video'], ['audio', 'fa-music', 'Audio'], ['photo', 'fa-image', 'Foto / GIF']];
@@ -351,7 +351,7 @@ async function apiExtract(url) {
             .filter(f => f && ['video', 'audio', 'photo'].includes(f.type) && f.id && f.fileUrl && trustedFileUrl(f.fileUrl))
             .map(f => ({ id: String(f.id), type: f.type, label: String(f.label || f.id), ext: String(f.ext || ''), size: Number(f.size) || 0, fileUrl: new URL(f.fileUrl, DOWNLOAD_API + '/').href }));
         if (!formats.length) throw new Error('No hay formatos disponibles para este enlace.');
-        return { title: String(d.title || 'Sin título'), author: String(d.author || ''), thumb: /^https:\/\//.test(d.thumb || '') ? d.thumb : '', formats };
+        return { title: String(d.title || 'Sin título'), author: String(d.author || ''), thumb: /^https:\/\//.test(d.thumb || '') ? d.thumb : '', thumbData: /^data:image\/(jpeg|png|webp);base64,[\w+/=]+$/.test(d.thumbData || '') && d.thumbData.length < 400000 ? d.thumbData : '', formats };
     } catch (e) {
         throw e.name === 'AbortError' ? new Error('El servidor tardó demasiado en responder.')
                 : e instanceof TypeError ? new Error('No se pudo conectar con el servidor. Puede estar despertando o rechazar este sitio (revisa ALLOWED_ORIGINS en el backend).')
@@ -486,7 +486,7 @@ async function saveToGallery(formatId) {
             ? await fetchToStore(f.fileUrl, p => setDlStatus(p == null ? 'Descargando…' : 'Descargando ' + Math.round(p * 100) + '%', true), downloadCtl.signal)
             : await demoBlob(f.type);
         setDlStatus('Guardando en el dispositivo…');
-        const saved = await saveItem({ type: f.type, title: m.title + ' (' + f.label + ')', thumb: m.thumb || placeholderThumb(f.type), source: m.url, quality: f.label, ext: f.ext, author: m.author || '' }, file);
+        const saved = await saveItem({ type: f.type, title: m.title + ' (' + f.label + ')', thumb: m.thumb || placeholderThumb(f.type), ...(m.thumbData ? { lthumb: m.thumbData, lsrc: 'cover' } : {}), source: m.url, quality: f.label, ext: f.ext, author: m.author || '' }, file);
         switchTab('gallery');
         if (await saveToDevice(saved)) toast('Guardado en la galería y en tu dispositivo ✔');
     } catch (e) {
@@ -505,6 +505,8 @@ let currentObjectUrl = null;
 
 // Libera el Blob del modal (object URL) para no acumular memoria
 function releaseMedia() {
+    if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
+    crop.dw = 0;
     if (currentObjectUrl) { URL.revokeObjectURL(currentObjectUrl); currentObjectUrl = null; }
     ['mainVideo', 'mainAudio'].forEach(id => { const m = document.getElementById(id); m.removeAttribute('src'); m.load(); });
     document.getElementById('cropTargetImg').removeAttribute('src');
@@ -534,64 +536,106 @@ async function playMedia(id) {
         const img = document.getElementById('cropTargetImg');
         img.onerror = () => thumbFallback(img, 'photo');
         img.crossOrigin = 'anonymous';   // permite exportar el canvas también con imágenes remotas (si el servidor lo permite)
-        img.src = src || item.thumb;   // sin archivo: usa la miniatura
+        img.onload = cropInit;   // el recuadro se calcula cuando la imagen ya cargó
+                img.src = src || item.thumb;   // sin archivo: usa la miniatura
         crop.item = item;
         document.getElementById('photoCropperBox').classList.remove('hidden');
     }
     document.getElementById('mediaModal').classList.remove('hidden');
-    if (item.type === 'photo') setRatio('1:1');   // el modal ya es visible: se pueden medir las cajas
 }
 
-// ===== Recorte real: 1:1, 9:16 y 16:9 con encuadre arrastrable; se guarda como un elemento nuevo =====
-const RATIOS = { '1:1': [1, 1], '9:16': [9, 16], '16:9': [16, 9] };
-const crop = { key: '1:1', px: .5, py: .5, item: null };   // px/py: posición del encuadre (0–1)
+// ===== Recorte: proporciones (libre, 1:1, 3:4, 4:3, 16:9, 9:16) con recuadro movible y redimensionable =====
+const RATIOS = { '1:1': 1, '3:4': 3 / 4, '4:3': 4 / 3, '16:9': 16 / 9, '9:16': 9 / 16 };   // 'free' = sin proporción fija
+const CROP_MIN = 36;   // tamaño mínimo del recuadro en pantalla (px)
+const crop = { key: 'free', item: null, dw: 0, dh: 0, r: { x: 0, y: 0, w: 0, h: 0 }, drag: null };
 
-function layoutCrop() {
-    const [w, h] = RATIOS[crop.key], box = document.getElementById('cropBox');
-    const bw = Math.min(document.getElementById('cropArea').clientWidth - 16, Math.min(window.innerHeight * 0.5, 380) * w / h);
-    box.style.width = bw + 'px'; box.style.height = (bw * h / w) + 'px';
-    document.getElementById('cropTargetImg').style.objectPosition = `${crop.px * 100}% ${crop.py * 100}%`;
+function cropPaint() {
+    const f = document.getElementById('cropFrame'), r = crop.r, img = document.getElementById('cropTargetImg');
+    f.style.left = r.x + 'px'; f.style.top = r.y + 'px'; f.style.width = r.w + 'px'; f.style.height = r.h + 'px';
+    f.classList.toggle('locked', crop.key !== 'free');
+    const k = (img.naturalWidth || crop.dw) / crop.dw;
+    document.getElementById('cropInfo').textContent = `${Math.round(r.w * k)} × ${Math.round(r.h * k)} px`;
 }
-
+function cropFit(key) {   // el recuadro más grande con esa proporción, centrado donde estaba el anterior
+    const ar = RATIOS[key], cx = crop.r.x + crop.r.w / 2, cy = crop.r.y + crop.r.h / 2;
+    let w = crop.dw * 0.92, h = w / ar;
+    if (h > crop.dh * 0.92) { h = crop.dh * 0.92; w = h * ar; }
+    crop.r = { w, h, x: Math.min(Math.max(0, cx - w / 2), crop.dw - w), y: Math.min(Math.max(0, cy - h / 2), crop.dh - h) };
+}
+function cropInit() {   // se ejecuta cuando la imagen termina de cargar dentro del modal (ya visible)
+    const img = document.getElementById('cropTargetImg'), stage = document.getElementById('cropStage'), area = document.getElementById('cropArea');
+    if (!img.naturalWidth) return;
+    const maxW = Math.max(120, (area.clientWidth || 320) - 16), maxH = Math.min((window.innerHeight || 700) * 0.5, 420);
+    const k = Math.min(maxW / img.naturalWidth, maxH / img.naturalHeight);
+    crop.dw = Math.round(img.naturalWidth * k); crop.dh = Math.round(img.naturalHeight * k);
+    stage.style.width = crop.dw + 'px'; stage.style.height = crop.dh + 'px';
+    crop.r = { x: crop.dw * 0.04, y: crop.dh * 0.04, w: crop.dw * 0.92, h: crop.dh * 0.92 };
+    setRatio('free');
+}
 function setRatio(key) {
-    crop.key = key; crop.px = crop.py = .5;
-    document.querySelectorAll('#ratioBtns button').forEach(b => {
-        b.className = 'shrink-0 px-2.5 py-1 rounded-lg text-xs font-semibold ' + (b.dataset.ratio === key ? 'cd-grad-bg text-white' : 'bg-brand-border');
-    });
-    layoutCrop();
+    crop.key = key === 'free' || RATIOS[key] ? key : 'free';
+    document.querySelectorAll('#ratioBtns button').forEach((b) => b.classList.toggle('on', b.dataset.ratio === crop.key));
+    if (crop.dw) { if (crop.key !== 'free') cropFit(crop.key); cropPaint(); }
+}
+function cropReset() {
+    if (!crop.dw) return;
+    crop.r = { x: crop.dw * 0.04, y: crop.dh * 0.04, w: crop.dw * 0.92, h: crop.dh * 0.92 };
+    setRatio('free');
 }
 
-(() => {   // arrastrar para mover el encuadre
-    const box = document.getElementById('cropBox'), img = document.getElementById('cropTargetImg');
-    let last = null;
-    box.addEventListener('pointerdown', e => { last = [e.clientX, e.clientY]; box.setPointerCapture(e.pointerId); });
-    box.addEventListener('pointermove', e => {
-        if (!last || !img.naturalWidth) return;
-        const bw = box.clientWidth, bh = box.clientHeight, k = Math.max(bw / img.naturalWidth, bh / img.naturalHeight);
-        const ox = img.naturalWidth * k - bw, oy = img.naturalHeight * k - bh;   // sobrante en cada eje
-        if (ox > 1) crop.px = Math.min(1, Math.max(0, crop.px - (e.clientX - last[0]) / ox));
-        if (oy > 1) crop.py = Math.min(1, Math.max(0, crop.py - (e.clientY - last[1]) / oy));
-        last = [e.clientX, e.clientY];
-        img.style.objectPosition = `${crop.px * 100}% ${crop.py * 100}%`;
+(() => {   // arrastrar el recuadro (mover) o sus puntos (cambiar tamaño); con proporción fija solo las esquinas
+    const stage = document.getElementById('cropStage');
+    stage.addEventListener('pointerdown', (e) => {
+        const h = e.target.closest && e.target.closest('[data-h]');
+        if (!h || !crop.dw) return;
+        e.preventDefault();
+        stage.setPointerCapture(e.pointerId);
+        crop.drag = { h: h.dataset.h, x: e.clientX, y: e.clientY, r: { ...crop.r } };
     });
-    ['pointerup', 'pointercancel'].forEach(t => box.addEventListener(t, () => { last = null; }));
+    stage.addEventListener('pointermove', (e) => {
+        const d = crop.drag;
+        if (!d) return;
+        const dx = e.clientX - d.x, dy = e.clientY - d.y, o = d.r, W = crop.dw, H = crop.dh;
+        if (d.h === 'move') {
+            crop.r = { x: Math.min(Math.max(0, o.x + dx), W - o.w), y: Math.min(Math.max(0, o.y + dy), H - o.h), w: o.w, h: o.h };
+        } else {
+            const L = d.h.includes('w'), R = d.h.includes('e'), T = d.h.includes('n'), B = d.h.includes('s');
+            let x1 = o.x, y1 = o.y, x2 = o.x + o.w, y2 = o.y + o.h;
+            if (L) x1 = Math.min(Math.max(0, o.x + dx), x2 - CROP_MIN);
+            if (R) x2 = Math.max(Math.min(W, o.x + o.w + dx), x1 + CROP_MIN);
+            if (T) y1 = Math.min(Math.max(0, o.y + dy), y2 - CROP_MIN);
+            if (B) y2 = Math.max(Math.min(H, o.y + o.h + dy), y1 + CROP_MIN);
+            if (crop.key !== 'free') {   // proporción fija: manda la esquina arrastrada y la opuesta queda anclada
+                const ar = RATIOS[crop.key];
+                let nw = x2 - x1, nh = y2 - y1;
+                if (nw / ar > nh) nw = nh * ar; else nh = nw / ar;
+                if (L) x1 = x2 - nw; else x2 = x1 + nw;
+                if (T) y1 = y2 - nh; else y2 = y1 + nh;
+            }
+            crop.r = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+        }
+        cropPaint();
+    });
+    const end = () => { crop.drag = null; };
+    stage.addEventListener('pointerup', end); stage.addEventListener('pointercancel', end);
 })();
 
 async function saveCrop() {
     const img = document.getElementById('cropTargetImg'), it = crop.item;
-    if (!it || !img.naturalWidth) return;
+    if (!it || !img.naturalWidth || !crop.dw) return;
     try {
-        const [rw, rh] = RATIOS[crop.key], iw = img.naturalWidth, ih = img.naturalHeight;
-        const cw = Math.min(iw, ih * rw / rh), ch = cw * rh / rw;   // mayor región de esa proporción que cabe en la imagen
-        const sx = (iw - cw) * crop.px, sy = (ih - ch) * crop.py;
-        const k = Math.min(1, 2160 / Math.max(cw, ch));
-        const c = Object.assign(document.createElement('canvas'), { width: Math.round(cw * k), height: Math.round(ch * k) });
-        c.getContext('2d').drawImage(img, sx, sy, cw, ch, 0, 0, c.width, c.height);
-        const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
-        const tk = 300 / Math.max(c.width, c.height);   // miniatura incrustada: funciona sin conexión
-        const t = Object.assign(document.createElement('canvas'), { width: Math.round(c.width * tk), height: Math.round(c.height * tk) });
+        const k = img.naturalWidth / crop.dw, r = crop.r;
+        const sx = Math.max(0, Math.round(r.x * k)), sy = Math.max(0, Math.round(r.y * k));
+        const sw = Math.min(img.naturalWidth - sx, Math.round(r.w * k)), sh = Math.min(img.naturalHeight - sy, Math.round(r.h * k));
+        const s = Math.min(1, 2160 / Math.max(sw, sh));   // máximo 2160 px por lado
+        const c = Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(sw * s)), height: Math.max(1, Math.round(sh * s)) });
+        c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+        const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.92));
+        const tk = 360 / Math.max(c.width, c.height);   // miniatura incrustada: funciona sin conexión
+        const t = Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(c.width * tk)), height: Math.max(1, Math.round(c.height * tk)) });
         t.getContext('2d').drawImage(c, 0, 0, t.width, t.height);
-        await saveItem({ type: 'photo', title: it.title + ' (' + crop.key + ')', thumb: t.toDataURL('image/jpeg', 0.7), source: it.source || '', quality: crop.key, ext: 'JPG', author: it.author || '' }, blob);
+        const tag = crop.key === 'free' ? 'libre' : crop.key, thumb = t.toDataURL('image/jpeg', 0.72);
+        await saveItem({ type: 'photo', title: it.title + ' (' + tag + ')', thumb, lthumb: thumb, lsrc: 'frame', source: it.source || '', quality: tag, ext: 'JPG', author: it.author || '' }, blob);
         closeModal('mediaModal');
         toast('Recorte guardado en la galería ✔');
     } catch (e) {
@@ -789,7 +833,7 @@ function photoTile(it, i, anim) {
 function audioCard(it, i, anim) {
     const wave = it.wave && it.wave.length ? it.wave : pseudoWave(it.id);
     return `<article class="cd-card cd-audio${anim ? ' cd-card-in' : ''}" style="--i:${i}" data-id="${it.id}">
-        <div class="cd-note"><i class="fa-solid fa-music text-lg"></i></div>
+        <div class="cd-disc"><img src="${esc(it.lthumb || it.thumb || placeholderThumb('audio'))}" data-fallback="audio" loading="lazy" decoding="async" alt=""></div>
         <div class="flex-1 min-w-0">
             <h3 class="cd-title">${esc(titleOf(it))}</h3>
             <p class="cd-meta">${esc(it.author || 'Artista desconocido')}${it.quality ? ' · ' + esc(it.quality) : ''}</p>
@@ -844,10 +888,10 @@ function galAppend(from, to, anim) {
 function renderGallery() {
     const c = galEl('galleryContainer');
     paintGalTabs();
-    if (!galleryReady) { c.className = 'cd-view-grid cd-video'; c.innerHTML = '<div class="cd-skel"></div>'.repeat(6); return; }
+    if (!galleryReady) { c.className = 'cd-view-grid gal-video'; c.innerHTML = '<div class="cd-skel"></div>'.repeat(6); return; }
     galList = filteredGallery();
     if (!galList.length) { c.className = ''; c.innerHTML = galEmpty(); return; }
-    c.className = `cd-${currentGalleryFilter} cd-view-${galViewEff()}`;
+    c.className = `gal-${currentGalleryFilter} cd-view-${galViewEff()}`;
     c.innerHTML = '';
     galAppend(0, galObserver ? Math.min(galList.length, galShown) : galList.length, true);
 }
@@ -1103,11 +1147,24 @@ const once = (el, ev, ms) => new Promise((res, rej) => {
     el.addEventListener(ev, () => { clearTimeout(t); res(); }, { once: true });
     el.addEventListener('error', () => { clearTimeout(t); rej(new Error('error de medio')); }, { once: true });
 });
-function drawThumb(src, w, h) {
+function frameCanvas(src, w, h) {
     const k = Math.min(1, 480 / Math.max(w, h || 1)), c = document.createElement('canvas');
     c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
     c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
-    return c.toDataURL('image/jpeg', 0.74);
+    return c;
+}
+const drawThumb = (src, w, h) => frameCanvas(src, w, h).toDataURL('image/jpeg', 0.74);
+function frameBrightness(canvas) {   // luminosidad media (0-255) para descartar fotogramas negros
+    try {
+        const s = document.createElement('canvas');
+        s.width = s.height = 16;
+        const g = s.getContext('2d');
+        g.drawImage(canvas, 0, 0, 16, 16);
+        const d = g.getImageData(0, 0, 16, 16).data;
+        let sum = 0;
+        for (let i = 0; i < d.length; i += 4) sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+        return sum / (d.length / 4);
+    } catch (e) { return 128; }
 }
 async function computeWave(blob, n = 48) {
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -1121,14 +1178,15 @@ async function computeWave(blob, n = 48) {
     } catch (e) { return null; } finally { if (ctx.close) ctx.close(); }
 }
 async function enrichItem(it) {   // true si se intentó (aunque falle, no se reintenta en cada carga)
-    if (!it.hasFile || it.enriched) return false;
+    if (!it.hasFile || (it.enriched || 0) >= 2) return false;
     const blob = await itemBlob(it);
     if (!blob) return false;
     const url = URL.createObjectURL(blob);
     try {
         if (it.type === 'photo') {
             const img = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = url; });
-            it.w = img.naturalWidth; it.h = img.naturalHeight; it.lthumb = drawThumb(img, it.w, it.h);
+            it.w = img.naturalWidth; it.h = img.naturalHeight;
+            if (it.lsrc !== 'cover') { it.lthumb = drawThumb(img, it.w, it.h); it.lsrc = 'frame'; }
         } else if (it.type === 'video') {
             const v = document.createElement('video');
             v.muted = true; v.playsInline = true; v.preload = 'metadata';
@@ -1136,10 +1194,19 @@ async function enrichItem(it) {   // true si se intentó (aunque falle, no se re
             v.src = url;
             await meta;
             it.dur = v.duration || 0; it.w = v.videoWidth; it.h = v.videoHeight;
-            const seeked = once(v, 'seeked', 5000);
-            v.currentTime = Math.min(0.6, (v.duration || 1) / 2);
-            await seeked;
-            it.lthumb = drawThumb(v, v.videoWidth, v.videoHeight);
+            if (it.lsrc !== 'cover') {   // sin portada de la plataforma: se elige el fotograma más claro entre varios puntos del video
+                const d = v.duration || 0, marks = [Math.min(0.6, d / 2), d * 0.25, d * 0.5].filter((m, i, a) => m >= 0 && (m < d || !d) && a.indexOf(m) === i);
+                let best = null, bestL = -1;
+                for (const m of marks) {
+                    const seeked = once(v, 'seeked', 5000);
+                    v.currentTime = m;
+                    await seeked;
+                    const cv = frameCanvas(v, v.videoWidth, v.videoHeight), l = frameBrightness(cv);
+                    if (l > bestL) { bestL = l; best = cv; }
+                    if (l > 40) break;
+                }
+                it.lthumb = best.toDataURL('image/jpeg', 0.74); it.lsrc = 'frame';
+            }
         } else {
             const a = document.createElement('audio');
             a.preload = 'metadata';
@@ -1150,7 +1217,7 @@ async function enrichItem(it) {   // true si se intentó (aunque falle, no se re
             it.wave = await computeWave(blob);
         }
     } catch (e) { console.warn('Metadatos no disponibles:', e.message); }
-    finally { URL.revokeObjectURL(url); it.enriched = 1; }
+    finally { URL.revokeObjectURL(url); it.enriched = 2; }
     return true;
 }
 async function enrichAndPersist(it) {
@@ -1162,7 +1229,7 @@ async function enrichAndPersist(it) {
     refreshCard(it);
 }
 async function backfillMeta() {   // elementos guardados antes de esta versión: se completan poco a poco
-    for (const it of galleryItems.filter((i) => i.hasFile && !i.enriched).slice(0, 40)) {
+    for (const it of galleryItems.filter((i) => i.hasFile && (i.enriched || 0) < 2).slice(0, 40)) {
         await enrichAndPersist(it);
         await new Promise((r) => setTimeout(r, 60));
     }
@@ -1185,7 +1252,7 @@ renderGallery();   // esqueleto de carga hasta que IndexedDB responda
 // Uso en el HTML:  <button data-action="closeModal" data-arg="faqModal">
 //   data-arg → único argumento (número, true/false o texto) · data-close-drawer → cierra el menú antes · data-close-modal="id" → cierra ese modal después
 const ACTIONS = {
-    switchTab, toggleDrawer, closeModal, openUltraModal, openTutorialModal, openRatingModal, openHistoryModal, openFeedbackModal, openFaqModal, toggleNotifications, closeNotifications, markAllRead, shareApp, installApp, filterGallery, setGalleryLayout, promptClearGallery, executeCategoryClear, playMedia, deleteGalleryItem, setRatio, saveCrop, setRating, submitFeedback, selectPlan, processDownload, pasteClipboard, clearInput, cancelDownload, openSheet, closeSheet, sheetPlay, sheetShare, sheetEdit, sheetDownload, sheetDelete, sheetCancel, sheetConfirmDelete, sheetConfirmClear, openLightbox, closeLightbox, lbPrev, lbNext, lbShare, lbEdit, lbDownload, lbMore, toggleAudio, toggleTags, clearSearch,
+    switchTab, toggleDrawer, closeModal, openUltraModal, openTutorialModal, openRatingModal, openHistoryModal, openFeedbackModal, openFaqModal, toggleNotifications, closeNotifications, markAllRead, shareApp, installApp, filterGallery, setGalleryLayout, promptClearGallery, executeCategoryClear, playMedia, deleteGalleryItem, setRatio, saveCrop, cropReset, setRating, submitFeedback, selectPlan, processDownload, pasteClipboard, clearInput, cancelDownload, openSheet, closeSheet, sheetPlay, sheetShare, sheetEdit, sheetDownload, sheetDelete, sheetCancel, sheetConfirmDelete, sheetConfirmClear, openLightbox, closeLightbox, lbPrev, lbNext, lbShare, lbEdit, lbDownload, lbMore, toggleAudio, toggleTags, clearSearch,
     openLink: url => window.open(url, '_blank', 'noopener'),
     redownload: id => {   // el historial de ejemplo no trae id; la galería sí
         if (id === undefined) { alert('Iniciando re-descarga...'); return; }
