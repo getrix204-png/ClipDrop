@@ -1,7 +1,7 @@
 /** @type {import('tailwindcss').Config} */
-module.exports = {
+export default {
   // Clases del HTML y las generadas desde JS (template strings)
-  content: ['./index.html', './app.js'],
+  content: ['./index.html', './app.js', './music-ui.js'],
   theme: {
     extend: {
       colors: {

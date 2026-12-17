@@ -2,7 +2,7 @@
 //  · X: API pública de FixTweet (api.fxtwitter.com) — servicio de terceros; FX_API="" lo desactiva.
 //  · Instagram: la página pública de "embed" de la publicación (solo la primera foto de un carrusel).
 // Ambas dependen de páginas/servicios que pueden cambiar: si fallan, se devuelve el error original del extractor.
-import { config } from './config.js';
+import { config } from './server-config.js';
 import { HttpError } from './errors.js';
 import { clip } from './formats.js';
 import { readText, request } from './net.js';

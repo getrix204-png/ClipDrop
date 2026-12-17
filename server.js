@@ -9,7 +9,9 @@ import express from 'express';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
-import { config } from './config.js';
+import { Transform } from 'node:stream';
+import { config } from './server-config.js';
+import { getSpotifyTrack } from './spotify.js';
 import { HttpError } from './errors.js';
 import { buildItems, clip, httpsOnly, onlyWatermarked } from './formats.js';
 import { cleanHeaders, request } from './net.js';
@@ -17,7 +19,7 @@ import { pinterestImage } from './pinterest.js';
 import { instagramImage, xPhotos } from './social.js';
 import { detectPlatform, parseTarget } from './platforms.js';
 import { Store, rateLimit } from './runtime.js';
-import { discard, initCookies, prepare, sweepTemp, ytdlp } from './ytdlp.js';
+import { discard, prepare, sweepTemp, ytdlp } from './ytdlp.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -25,6 +27,7 @@ app.set('trust proxy', config.trustProxy);
 
 const store = new Store(config.tokenTtlMs, 5000, discard);
 const extractLimit = rateLimit({ max: config.rateExtract });
+const spotifyLimit = rateLimit({ max: 15 });
 const fileLimit = rateLimit({ max: config.rateFile });
 let streams = 0;
 
@@ -83,6 +86,7 @@ async function fromYtDlp(url, platform) {
   const out = await ytdlp(['-J', '--no-playlist', '--playlist-end', '10', '--', url], config.extractTimeoutMs);
   let info;
   try { info = JSON.parse(out); } catch { throw new HttpError(502, 'extractor_failed', 'El extractor devolvió una respuesta inválida.'); }
+  if (Number(info.age_limit) >= 18 || (info.entries || []).some(e => Number(e?.age_limit) >= 18)) throw new HttpError(403, 'restricted_content', 'El contenido tiene restricciones de acceso.');
   if (info.is_live || info.live_status === 'is_live') throw new HttpError(422, 'live_unsupported', 'Las transmisiones en vivo no se pueden descargar.');
   if (config.maxDurationMin && info.duration > config.maxDurationMin * 60) throw new HttpError(413, 'too_long', `El video supera la duración máxima (${config.maxDurationMin} min).`);
   const items = buildItems(platform, info, url);
@@ -155,11 +159,17 @@ function extractCached(url, platform) {
 
 app.get('/health', (req, res) => res.json({ ok: true, uptime: Math.round(process.uptime()), streams }));
 
+app.post('/spotify/track', spotifyLimit, async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, track: await getSpotifyTrack(req.body?.url) });
+});
+
 app.post('/extract', extractLimit, async (req, res) => {
-  const target = await resolveShort(parseTarget(req.body && req.body.url));
+  if (req.body?.authorized !== true) throw new HttpError(400, 'authorization_required', 'Confirma que tienes autorización para descargar este contenido.');
+  const target = await resolveShort(parseTarget(req.body?.url));
   res.locals.log = { platform: target.platform };
   const data = await extractCached(target.url, target.platform);
-  const base = config.publicUrl || `${req.protocol}://${req.get('host')}`;
+  const base = config.publicUrl; // enlaces relativos si no hay un origen público configurado; no confiar en Host
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     ok: true, platform: target.platform, contentKind: data.contentKind, title: data.title, author: data.author, thumb: data.thumb, thumbData: data.thumbData || '',
@@ -176,7 +186,7 @@ const mime = (name) => MIME[String(name).split('.').pop().toLowerCase()] || 'app
 const fileName = (e) => `${clip(e.title, 80).replace(/[^\p{L}\p{N} _.-]+/gu, '').trim() || 'clipdrop'}-${String(e.label).replace(/[^\w.-]+/g, '')}.${String(e.ext).toLowerCase()}`;
 const upstreamError = (s) => (s === 404 || s === 410
   ? new HttpError(410, 'gone', 'El archivo ya no está disponible en el origen.')
-  : s === 429
+  : (s === 429 || s === 403 || s === 401)
     ? new HttpError(429, 'platform_blocked', 'La plataforma bloqueó temporalmente la descarga. Inténtalo en unos minutos.')
     : new HttpError(502, 'upstream_blocked', `El origen rechazó la descarga (${s}).`));
 
@@ -200,9 +210,18 @@ app.get('/file/:id', fileLimit, async (req, res) => {
       const up = await request(e.fmt.url, { headers: cleanHeaders(e.fmt.http_headers), signal: ac.signal });
       if (up.statusCode === 200) {
         const len = up.headers['content-length'], enc = up.headers['content-encoding'];
-        res.setHeader('Content-Type', up.headers['content-type'] || mime(e.ext));
+        const max = config.maxFileMb * 1024 * 1024;
+        if (Number(len) > max) { up.destroy(); throw new HttpError(413, 'too_large', 'El archivo supera el tamaño máximo permitido.'); }
+        const upstreamType = String(up.headers['content-type'] || '').split(';')[0];
+        if (upstreamType && !/^(video|audio)\/|^image\/(jpeg|png|webp|gif)$|^application\/octet-stream$/.test(upstreamType)) { up.destroy(); throw new HttpError(415, 'invalid_media', 'El origen no devolvió un archivo multimedia compatible.'); }
+        let bytes = 0;
+        const guard = new Transform({ transform(chunk, encoding, callback) {
+          bytes += chunk.length;
+          callback(bytes > max ? new HttpError(413, 'too_large', 'Archivo demasiado grande.') : null, chunk);
+        } });
+        res.setHeader('Content-Type', mime(e.ext));
         if (len && (!enc || enc === 'identity')) res.setHeader('Content-Length', len);   // sin Content-Length el progreso del cliente queda indeterminado
-        return await pipeline(up, res);
+        return await pipeline(up, guard, res);
       }
       up.resume();
       failure = upstreamError(up.statusCode);
@@ -210,7 +229,7 @@ app.get('/file/:id', fileLimit, async (req, res) => {
       if (ac.signal.aborted || res.headersSent) throw err;   // el cliente canceló, o el corte ocurrió a mitad del binario
       failure = err instanceof HttpError ? err : new HttpError(502, 'upstream_error', 'No se pudo conectar con el origen.');
     }
-    if (!e.args) throw failure;   // sin respaldo posible (p. ej. imágenes de Pinterest)
+    if (!e.args || [401, 403, 413, 415, 429, 410].includes(failure.status) || ['platform_blocked','blocked_destination','upstream_blocked'].includes(failure.code)) throw failure;   // sin respaldo posible (p. ej. imágenes de Pinterest)
     res.removeHeader('Content-Length');
   }
 
@@ -218,6 +237,7 @@ app.get('/file/:id', fileLimit, async (req, res) => {
   const file = await prepare(e);
   e.exp = Date.now() + config.tokenTtlMs;
   const { size } = await stat(file);
+  if (size > config.maxFileMb * 1024 * 1024) { discard(e); throw new HttpError(413, 'too_large', 'El archivo supera el tamaño máximo permitido.'); }
   res.setHeader('Content-Type', mime(file));
   res.setHeader('Content-Length', size);   // tamaño exacto del archivo ya preparado
   await pipeline(createReadStream(file), res);
@@ -232,15 +252,17 @@ app.use((err, req, res, next) => {
   const e = err instanceof HttpError ? err
     : err.status >= 400 && err.status < 500 ? new HttpError(err.status, 'bad_request', err.type === 'entity.too.large' ? 'Solicitud demasiado grande.' : 'Solicitud inválida.')
       : new HttpError(500, 'internal', 'Error interno del servidor.');
-  if (e.code === 'internal') console.error(err);
+  if (e.code === 'internal') console.error('Error interno:', err?.name || 'Error');
   res.locals.log = { ...res.locals.log, error: e.code };
   if (e.retryAfter) res.setHeader('Retry-After', e.retryAfter);
+  res.removeHeader('Content-Disposition');
+  res.removeHeader('Content-Length');
+  res.removeHeader('Content-Type');
   res.status(e.status).json({ ok: false, error: e.code, message: e.message, ...(e.retryAfter && { retryAfter: e.retryAfter }) });
 });
 
 // ── Ciclo de vida ──
 await sweepTemp();   // temporales de ejecuciones anteriores
-if (await initCookies()) console.log('Cookies de yt-dlp cargadas.');
 const server = app.listen(config.port, () => console.log(`ClipDrop API escuchando en :${config.port} · orígenes: ${config.origins.join(', ') || '(ninguno)'}`));
 server.keepAliveTimeout = 65_000;   // mayor que el de los balanceadores habituales (60 s)
 server.headersTimeout = 66_000;

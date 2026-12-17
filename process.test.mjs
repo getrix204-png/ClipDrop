@@ -24,7 +24,7 @@ writeFileSync(cookieFile, '# Netscape HTTP Cookie File\n');
 process.env.YTDLP_COOKIES = cookieFile;
 process.env.YTDLP_PATH = fake;
 process.env.TMP_DIR = join(dir, 'tmp');
-const { ytdlp, prepare, discard, sweepTemp, initCookies } = await import('./ytdlp.js');
+const { ytdlp, prepare, discard, sweepTemp } = await import('./ytdlp.js');
 const { request, readText } = await import('./net.js');
 
 test('ytdlp devuelve el JSON, traduce errores y respeta el tiempo límite', async () => {
@@ -52,11 +52,9 @@ test('prepare genera el archivo (MP3), discard libera el disco y los fallos no d
   assert.equal(bad.dir, null);
 });
 
-test('cookies: se usa una copia escribible (Render monta los secretos en solo lectura)', async () => {
-  assert.equal(await initCookies(), true);
+test('no se comparten cookies de cuentas en el servicio público', async () => {
   const args = JSON.parse(await ytdlp(['-J', '--', 'https://ok.test/args'], 5000));
-  const i = args.indexOf('--cookies');
-  assert.ok(i >= 0 && args[i + 1] !== cookieFile && existsSync(args[i + 1]));
+  assert.ok(!args.includes('--cookies'));
 });
 
 test('sweepTemp borra temporales huérfanos', async () => {
