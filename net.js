@@ -1,11 +1,22 @@
 // Salida de red segura hacia las plataformas y sus CDN: solo HTTPS, sin IPs privadas (SSRF) y con redirecciones controladas.
 import https from 'node:https';
 import { lookup } from 'node:dns';
-import { isIP } from 'node:net';
+import { isIP, BlockList } from 'node:net';
 import { HttpError } from './errors.js';
 
-const PRIVATE = /^(0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|::1?$|f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:)/i;
-export const isPrivateIp = (ip) => PRIVATE.test(String(ip).replace(/^::ffff:/i, ''));
+const reserved = new BlockList();
+for (const [ip, bits] of [['0.0.0.0',8],['10.0.0.0',8],['100.64.0.0',10],['127.0.0.0',8],['169.254.0.0',16],['172.16.0.0',12],['192.0.0.0',24],['192.0.2.0',24],['192.168.0.0',16],['198.18.0.0',15],['198.51.100.0',24],['203.0.113.0',24],['224.0.0.0',4],['240.0.0.0',4]]) reserved.addSubnet(ip,bits,'ipv4');
+reserved.addSubnet('2001:db8::',32,'ipv6');
+reserved.addSubnet('2001::',32,'ipv6');
+const global6 = new BlockList();
+global6.addSubnet('2000::',3,'ipv6');
+export const isPrivateIp = raw => {
+  const ip = String(raw).split('%')[0];
+  const family = isIP(ip);
+  if (family === 4) return reserved.check(ip,'ipv4');
+  if (family === 6) return !global6.check(ip,'ipv6') || reserved.check(ip,'ipv6');
+  return true;
+};
 
 // Se valida la IP real a la que resuelve el nombre (también frente a DNS rebinding).
 function safeLookup(host, opts, cb) {
@@ -18,7 +29,7 @@ function safeLookup(host, opts, cb) {
 }
 
 // Solo se reenvían al origen las cabeceras que yt-dlp considera necesarias para ese CDN.
-const FORWARD = ['user-agent', 'referer', 'accept', 'accept-language', 'origin', 'cookie'];
+const FORWARD = ['user-agent', 'referer', 'accept', 'accept-language', 'origin'];
 export const cleanHeaders = (h = {}) =>
   Object.fromEntries(Object.entries(h).filter(([k, v]) => FORWARD.includes(k.toLowerCase()) && typeof v === 'string'));
 
@@ -29,7 +40,7 @@ export function request(url, { method = 'GET', headers = {}, signal, timeoutMs =
     let u;
     try { u = new URL(url); } catch { return reject(new HttpError(502, 'upstream_error', 'URL de origen inválida.')); }
     const bare = u.hostname.replace(/^\[|\]$/g, '');
-    if (u.protocol !== 'https:' || !allow(u.hostname) || (isIP(bare) && isPrivateIp(bare))) {
+    if (u.protocol !== 'https:' || u.username || u.password || u.port || !allow(u.hostname) || (isIP(bare) && isPrivateIp(bare))) {
       return reject(new HttpError(502, 'blocked_destination', 'Destino no permitido.'));
     }
     const req = https.request(u, { method, lookup: safeLookup, signal, timeout: timeoutMs, headers: { ...headers, 'Accept-Encoding': 'identity' } }, (res) => {
@@ -39,7 +50,8 @@ export function request(url, { method = 'GET', headers = {}, signal, timeoutMs =
         if (hops <= 0) return reject(new HttpError(502, 'upstream_error', 'Demasiadas redirecciones.'));
         let next;
         try { next = new URL(loc, u).href; } catch { return reject(new HttpError(502, 'upstream_error', 'Redirección inválida.')); }
-        return resolve(request(next, { method, headers, signal, timeoutMs, hops: hops - 1, allow }));
+        const redirectedHeaders = new URL(next).origin === u.origin ? headers : Object.fromEntries(Object.entries(headers).filter(([key]) => ['accept','accept-language','user-agent'].includes(key.toLowerCase())));
+        return resolve(request(next, { method, headers: redirectedHeaders, signal, timeoutMs, hops: hops - 1, allow }));
       }
       res.finalUrl = u.href;
       resolve(res);

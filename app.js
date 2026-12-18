@@ -1,10 +1,3 @@
-const DEMO_ITEMS = [
-    { id: 1, type: 'video', title: 'Anime Edit Velocity 4K', thumb: 'https://images.unsplash.com/photo-1578632767115-351597cf2477?w=300' },
-    { id: 2, type: 'audio', title: 'Phonk Viral Beat Sound', thumb: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=300' },
-    { id: 3, type: 'photo', title: 'Carrusel IG Aesthetic #1', thumb: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=300' },
-    { id: 4, type: 'video', title: 'Football Skill Clip HD', thumb: 'https://images.unsplash.com/photo-1508098682722-e99c43a406b2?w=300' },
-    { id: 5, type: 'photo', title: 'Wallpaper Anime HD 1080p', thumb: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=300' }
-];
 let galleryItems = [];   // se carga desde IndexedDB en initGallery()
 
 // ===== Persistencia: IndexedDB (BD "clipdrop": stores "gallery" y "meta") =====
@@ -88,31 +81,26 @@ async function initGallery() {
         let items = await dbGetAll();
         const seeded = await tx('meta', 'readonly', s => s.get('seeded'));
         if (!seeded) {   // primera ejecución: carga los ejemplos una sola vez
-            if (!items.length) {
-                const now = Date.now();
-                items = DEMO_ITEMS.map((it, i) => ({ ...it, createdAt: now - i * 1000 }));
-                await tx('gallery', 'readwrite', s => items.forEach(it => s.put(it)));
-            }
             await tx('meta', 'readwrite', s => s.put({ key: 'seeded', value: true }));
         }
         galleryItems = items.sort((a, b) => b.createdAt - a.createdAt);   // más nuevos primero
         purgeOrphanParts(galleryItems).catch(() => {});
-        if (navigator.storage && navigator.storage.persist) navigator.storage.persist();   // evita que el navegador lo borre
+        if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});   // evita que el navegador lo borre
     } catch (e) {
         persistError(e);   // sin IndexedDB la galería sigue funcionando en memoria
-        galleryItems = DEMO_ITEMS.map((it, i) => ({ ...it, createdAt: Date.now() - i * 1000 }));
+        galleryItems = [];
     }
     galleryReady = true; galPickTab(); renderGallery(); backfillMeta();
 }
 
 let currentGalleryFilter = 'all';
-let galleryLayout = 'grid'; // 'grid' or 'list'
+let activeTab = 'downloader';
 
 window.onload = function() {
     initGallery();
 
     document.addEventListener('keydown', function(e) {
-        if ((e.ctrlKey || e.metaKey) && e.key === 'v') {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && activeTab === 'downloader' && !e.target.closest?.('input, textarea, [contenteditable]')) {
             const input = document.getElementById('urlInput');
             if (document.activeElement !== input) {
                 input.focus();
@@ -128,6 +116,7 @@ const PLATFORM_ICONS = {
     youtube: 'fa-brands fa-youtube text-red-500',
     shorts: 'fa-solid fa-bolt text-red-500',   // respaldo: el logo real se dibuja con SHORTS_SVG
     x: 'fa-brands fa-x-twitter text-white',
+    spotify: 'fa-brands fa-spotify text-emerald-400',
     pinterest: 'fa-brands fa-pinterest text-red-500',
     default: 'fa-solid fa-link'
 };
@@ -135,13 +124,14 @@ const PLATFORM_ICONS = {
 const SHORTS_SVG = '<svg viewBox="0 0 24 24" class="inline-block w-4 h-4 fill-current text-red-500" aria-hidden="true"><path d="M17.77 10.32l-1.2-.5L18 9.06c1.84-.96 2.53-3.23 1.56-5.06s-3.24-2.53-5.07-1.56L6 6.94c-1.29.68-2.07 2.04-2 3.49.07 1.42.93 2.67 2.22 3.25.03.01 1.2.5 1.2.5L6 14.93c-1.83.97-2.53 3.24-1.56 5.07.97 1.83 3.24 2.53 5.07 1.56l8.5-4.5c1.29-.68 2.06-2.04 1.99-3.49-.07-1.42-.94-2.68-2.23-3.25zM10 14.65v-5.3L15 12l-5 2.65z"/></svg>';   // logo de YouTube Shorts (Font Awesome no lo incluye)
 const platformIconHtml = (p) => (p === 'shorts' ? SHORTS_SVG : `<i class="${PLATFORM_ICONS[p]} text-sm"></i>`);
 
-const CHIP_TEXT = { default: 'Soporta TikTok, IG, Shorts, YouTube, X y Pinterest' };
+const CHIP_TEXT = { spotify: 'Spotify · Música', default: 'Soporta TikTok, IG, Shorts, YouTube, X y Pinterest' };
 
 function detectPlatform(raw) {
     let u;
     try { u = new URL(/^https?:\/\//i.test(raw) ? raw : 'https://' + raw); }
     catch (e) { return 'default'; }
     const host = u.hostname.toLowerCase();
+    if (host === 'open.spotify.com') return 'spotify';
     if (/(^|\.)tiktok\.com$/.test(host)) return 'tiktok';
     if (/(^|\.)(instagram\.com|instagr\.am)$/.test(host)) return 'instagram';
     if (/(^|\.)(youtube\.com|youtu\.be)$/.test(host)) return /^\/shorts\//i.test(u.pathname) ? 'shorts' : 'youtube';   // YouTube Shorts tiene identidad propia
@@ -153,11 +143,16 @@ function detectPlatform(raw) {
 function handleUrlInputChange() {
     const raw = document.getElementById('urlInput').value.trim();
     document.getElementById('clearBtn').classList.toggle('hidden', !raw);
+    document.getElementById('authorizedMedia').checked = false;
+    document.getElementById('downloadNotice').classList.add('hidden');
+    currentMedia = null;
+    document.getElementById('resultCard').classList.add('hidden');
     const p = detectPlatform(raw);
+    document.getElementById('downloadAction').innerHTML = p === 'spotify' ? '<i class="fa-brands fa-spotify"></i> ABRIR EN MÚSICA' : '<i class="fa-solid fa-arrow-down"></i> EXTRAER Y DESCARGAR';
     document.body.dataset.p = p;   // el CSS cambia --g1/--g2 según este valor
     document.getElementById('platformIcon').innerHTML = platformIconHtml(p);
     document.querySelectorAll('#platformRow [data-platform]').forEach((el) => el.classList.toggle('active', el.dataset.platform === p));
-    document.getElementById('platformChip').textContent = (CHIP_TEXT[p] || CHIP_TEXT.default) + (DOWNLOAD_API ? '' : ' · demo');
+    document.getElementById('platformChip').textContent = (CHIP_TEXT[p] || CHIP_TEXT.default) + (DOWNLOAD_API ? '' : ' · API sin configurar');
 }
 
 // ===== Miniaturas: fallback si una URL falla (404, bloqueo, sin red) =====
@@ -208,64 +203,45 @@ function closeNotifications() {
 }
 
 function markAllRead() {
+    galPref.set('cd_notif_read_v03', '1');
     const badge = document.getElementById('notifBadge');
     if (badge) badge.classList.add('hidden');
 }
 
 function switchTab(tab) {
-    const btnDownloader = document.getElementById('tabBtnDownloader');
-    const btnGallery = document.getElementById('tabBtnGallery');
-    const secDownloader = document.getElementById('secDownloader');
-    const secGallery = document.getElementById('secGallery');
-
-    if (tab === 'downloader') {
-        secDownloader.classList.remove('hidden');
-        secGallery.classList.add('hidden');
-        btnDownloader.className = "flex-1 py-2.5 rounded-xl font-bold text-sm transition-all cd-grad-bg text-white shadow-lg";
-        btnGallery.className = "flex-1 py-2.5 rounded-xl font-bold text-sm transition-all text-gray-400 hover:text-white";
-    } else {
-        secDownloader.classList.add('hidden');
-        secGallery.classList.remove('hidden');
-        btnGallery.className = "flex-1 py-2.5 rounded-xl font-bold text-sm transition-all cd-grad-bg text-white shadow-lg";
-        btnDownloader.className = "flex-1 py-2.5 rounded-xl font-bold text-sm transition-all text-gray-400 hover:text-white";
+    const sections = { downloader: ['secDownloader', 'tabBtnDownloader'], gallery: ['secGallery', 'tabBtnGallery'], music: ['secMusic', 'tabBtnMusic'] };
+    if (!sections[tab]) tab = 'downloader';
+    if (activeTab === 'music' && tab !== 'music') window.clipdropMusic?.leave();
+    activeTab = tab;
+    for (const [key, [section, button]] of Object.entries(sections)) {
+        document.getElementById(section).classList.toggle('hidden', key !== tab);
+        const btn = document.getElementById(button);
+        btn.className = 'flex-1 py-2.5 rounded-xl font-bold text-sm transition-all ' + (key === tab ? 'cd-grad-bg text-white shadow-lg' : 'text-gray-400 hover:text-white');
+        btn.setAttribute('aria-pressed', String(key === tab));
     }
+    document.body.dataset.p = tab === 'music' ? 'spotify' : tab === 'downloader' ? detectPlatform(document.getElementById('urlInput').value.trim()) : 'default';
 }
 
+function pastedLink(text) {
+    if (!document.getElementById('autoPasteToggle').checked) return text.trim();
+    return (text.match(/https?:\/\/[^\s<>"]+/i)?.[0] || text.trim()).replace(/[),.;]+$/, '');
+}
 async function pasteClipboard() {
     const input = document.getElementById('urlInput');
     try {
         const text = (await navigator.clipboard.readText()).trim();
-        if (text) { input.value = text; handleUrlInputChange(); }
-    } catch (e) { input.focus(); }   // sin permiso del portapapeles: pegado manual
+        if (text) { input.value = pastedLink(text); handleUrlInputChange(); }
+    } catch (e) { input.focus(); toast('Pega el enlace manualmente.'); }
 }
 
 // ===== Calidades y formatos (la tarjeta de resultado se arma con esta lista) =====
 let currentMedia = null;   // { platform, url, title, author, thumb, formats: [...] }
 const PLATFORM_NAMES = { tiktok: 'TikTok', instagram: 'Instagram', youtube: 'YouTube', shorts: 'YouTube Shorts', pinterest: 'Pinterest', x: 'X' };
-const VIDEO_TIERS = [['v2160', '4K', 18], ['v1080', '1080p', 5], ['v720', '720p', 2.5], ['v480', '480p', 1.2]];   // [id, etiqueta, Mbps aprox.]
-const AUDIO_TIERS = [['a320', 'MP3 320 kbps', 320], ['a128', 'MP3 128 kbps', 128]];
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtMB = b => (b / 1e6 < 10 ? (b / 1e6).toFixed(1) : Math.round(b / 1e6)) + ' MB';
 
-// Modo simulado: pesos estimados con una duración aleatoria (con la API real el servidor envía el tamaño en bytes).
-// Supuesto: 4K solo en videos de YouTube; Shorts, TikTok, Instagram, Pinterest y X llegan hasta 1080p.
-function simulatedFormats(platform, short) {
-    const [lo, hi] = { tiktok: [15, 60], instagram: [10, 90], youtube: [60, 300], shorts: [15, 60], pinterest: [8, 45], x: [10, 120] }[platform] || [15, 90];
-    const dur = lo + Math.random() * (hi - lo), f = [];
-    if (!['youtube', 'shorts'].includes(platform)) f.push({ id: 'photo', type: 'photo', label: 'Foto HD', ext: 'JPG', size: (0.6 + Math.random() * 3) * 1e6 });
-    if (platform === 'pinterest') f.push({ id: 'gif', type: 'photo', label: 'GIF', ext: 'GIF', size: (2 + Math.random() * 7) * 1e6 });
-    VIDEO_TIERS.slice(platform === 'youtube' && !short ? 0 : 1).forEach(([id, label, mbps]) => f.push({ id, type: 'video', label, ext: 'MP4', size: mbps * 1e6 / 8 * dur }));
-    AUDIO_TIERS.forEach(([id, label, kbps]) => f.push({ id, type: 'audio', label, ext: 'MP3', size: kbps * 1000 / 8 * dur }));
-    return f;
-}
-
-// Contrato esperado: POST DOWNLOAD_API { url } → { title, author, thumb, formats: [{ id, type: 'video'|'audio'|'photo', label, ext, size (bytes), fileUrl }] }
-async function extractInfo(url, platform, short) {
-    if (!DOWNLOAD_API) {
-        const names = { tiktok: 'Clip de TikTok', instagram: 'Reel de Instagram', youtube: 'Video de YouTube', shorts: 'Short de YouTube', pinterest: 'Pin de Pinterest', x: 'Video de X' };
-        const thumb = 'https://images.unsplash.com/' + (platform === 'pinterest' ? 'photo-1534447677768-be436bb09401' : 'photo-1618005182384-a83a8bd57fbe') + '?w=300';
-        return { title: (names[platform] || 'Archivo') + ' #' + Math.floor(Math.random() * 100), author: '@usuario', thumb, formats: simulatedFormats(platform, short) };
-    }
+async function extractInfo(url) {
+    if (!DOWNLOAD_API) throw new Error('El servicio de descargas no está configurado.');
     return apiExtract(url);
 }
 
@@ -287,26 +263,41 @@ document.getElementById('formatList').addEventListener('click', e => {
     if (b) saveToGallery(b.dataset.fmt);
 });
 
+let analyzing = false;
+function downloadNotice(message) {
+    const el = document.getElementById('downloadNotice');
+    el.textContent = message; el.classList.remove('hidden');
+}
 async function processDownload() {
-    const url = document.getElementById('urlInput').value.trim();
-    if (!url) { alert("Por favor pega un enlace primero."); return; }
+    if (analyzing || downloading) return;
+    const input = document.getElementById('urlInput'), url = input.value.trim();
     const platform = detectPlatform(url), short = platform === 'shorts';
-    if (DOWNLOAD_API && platform === 'default') { alert('Plataforma no soportada. Usa un enlace de TikTok, Instagram, YouTube, X o Pinterest.'); return; }
-    const resCard = document.getElementById('resultCard');
+    if (platform === 'spotify') { switchTab('music'); window.clipdropMusic?.open(url); return; }
+    if (!url || platform === 'default') { downloadNotice('Pega un enlace válido de una plataforma compatible.'); input.focus(); return; }
+    if (!document.getElementById('authorizedMedia').checked) { downloadNotice('Confirma primero que tienes permiso para guardar el contenido.'); return; }
+    const resCard = document.getElementById('resultCard'), btn = document.getElementById('downloadAction');
+    analyzing = true; btn.disabled = true; input.disabled = true; currentMedia = null;
+    document.getElementById('downloadNotice').classList.add('hidden');
+    document.getElementById('resultLabel').textContent = 'Analizando';
     document.getElementById('resTitle').textContent = 'Analizando enlace…';
     document.getElementById('resAuthor').textContent = '';
-    document.getElementById('formatList').innerHTML = '';
+    document.getElementById('resThumb').src = placeholderThumb('video');
+    document.getElementById('formatList').replaceChildren();
     resCard.classList.remove('hidden');
     resCard.scrollIntoView({ behavior: 'smooth' });
-    const slow = DOWNLOAD_API ? setTimeout(() => { document.getElementById('resTitle').textContent = 'Esto está tardando: el servidor puede estar despertando (hasta 1 minuto)…'; }, 6000) : 0;
+    const slow = setTimeout(() => { document.getElementById('resTitle').textContent = 'Esperando respuesta del servidor…'; }, 6000);
     try {
-        currentMedia = { ...(await extractInfo(url, platform, short)), platform, url, short };
+        const media = await extractInfo(url);
+        if (input.value.trim() !== url) return;
+        currentMedia = { ...media, platform, url, short };
+        document.getElementById('resultLabel').textContent = 'Formatos disponibles';
         renderFormats(currentMedia);
     } catch (e) {
         resCard.classList.add('hidden');
-        const yt = platform === 'youtube' || platform === 'shorts';   // YouTube suele bloquear a los servidores gratuitos
-        alert('No se pudo analizar el enlace: ' + (yt && /bloque/i.test(e.message) ? 'YouTube está bloqueando al servidor en este momento. Prueba con TikTok, Instagram, X o Pinterest.' : e.message));
-    } finally { clearTimeout(slow); }
+        downloadNotice(e.code === 'platform_blocked' && (platform === 'youtube' || short)
+            ? 'YouTube rechazó la solicitud. No es un problema del enlace: la descarga no está disponible con este servidor.'
+            : e.message);
+    } finally { clearTimeout(slow); analyzing = false; btn.disabled = false; input.disabled = false; }
 }
 
 // ===== Descargador: estructura lista para la API real =====
@@ -329,7 +320,8 @@ const API_ERRORS = { 400: 'El enlace no es válido.', 404: 'El contenido no exis
 // Si el backend responde con { message }, se muestra ese texto; si no, el mensaje genérico del estado HTTP
 async function apiErrorFrom(res) {
     const b = await res.json().catch(() => ({}));
-    return b && b.message ? new Error(b.message) : apiError(res.status);
+    const error = b && b.message ? new Error(b.message) : apiError(res.status);
+    error.code = b.error; return error;
 }
 
 function apiError(status) {
@@ -344,7 +336,7 @@ function trustedFileUrl(u) {
 async function apiExtract(url) {
     const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 70000);
     try {
-        const res = await fetch(DOWNLOAD_API + '/extract', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }), signal: ctl.signal, credentials: 'omit' });
+        const res = await fetch(DOWNLOAD_API + '/extract', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, authorized: true }), signal: ctl.signal, credentials: 'omit' });
         if (!res.ok) throw await apiErrorFrom(res);
         const d = await res.json();
         const formats = (Array.isArray(d.formats) ? d.formats : [])
@@ -370,6 +362,8 @@ function setDlStatus(t, cancellable) {
 // Descarga por streaming y guarda cada parte en la store "parts" a medida que llega: en memoria solo hay
 // una parte a la vez (no el archivo completo). Mientras se escribe no se lee más red (contrapresión).
 // Devuelve { id, parts, size, mime }. Para probar varias partes con archivos pequeños, baja PART_SIZE (p. ej. 256 * 1024).
+let lastMediaId = 0;
+const mediaId = () => (lastMediaId = Math.max(Date.now(), lastMediaId + 1));
 const PART_SIZE = 8 * 1024 * 1024;
 let downloadCtl = null;
 
@@ -377,7 +371,7 @@ async function fetchToStore(fileUrl, onProgress, signal) {
     if (!trustedFileUrl(fileUrl)) throw new Error('Origen de archivo no permitido.');
     const res = await fetch(fileUrl, { credentials: 'omit', signal });
     if (!res.ok) throw await apiErrorFrom(res);
-    const id = Date.now(), mime = res.headers.get('Content-Type') || '';
+    const id = mediaId(), mime = res.headers.get('Content-Type') || '';
     const total = Number(res.headers.get('Content-Length')) || 0;
     let n = 0, size = 0, buf = [], bufSize = 0;
     const flush = async () => {
@@ -404,7 +398,7 @@ async function fetchToStore(fileUrl, onProgress, signal) {
             }
             size = whole.size;
         }
-        if (!size) throw new Error('El servidor devolvió un archivo vacío.');
+        if (!size || (total && total !== size)) throw new Error('El archivo llegó incompleto o vacío.');
         return { id, parts: n, size, mime };
     } catch (e) {
         await dbDeleteParts(id).catch(() => {});   // sin partes huérfanas si falla o se cancela
@@ -418,43 +412,10 @@ async function hasRoom(bytes) {   // evita empezar una descarga que no cabe en e
 
 function cancelDownload() { if (downloadCtl) downloadCtl.abort(); }
 
-// Archivos de prueba reales (foto PNG, audio WAV, video grabado de un canvas) para probar el flujo completo sin API
-function demoBlob(type) {
-    if (type === 'photo') {
-        const c = Object.assign(document.createElement('canvas'), { width: 720, height: 720 }), g = c.getContext('2d');
-        const gr = g.createLinearGradient(0, 0, 720, 720); gr.addColorStop(0, '#22D3EE'); gr.addColorStop(1, '#A855F7');
-        g.fillStyle = gr; g.fillRect(0, 0, 720, 720);
-        g.fillStyle = '#fff'; g.font = 'bold 64px sans-serif'; g.textAlign = 'center'; g.fillText('ClipDrop', 360, 380);
-        return new Promise(r => c.toBlob(r, 'image/png'));
-    }
-    if (type === 'audio') {   // WAV mono 16-bit, 1.5 s a 440 Hz
-        const rate = 22050, n = rate * 1.5, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
-        const str = (o, t) => [...t].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
-        str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-        v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 2, true);
-        for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.sin(2 * Math.PI * 440 * i / rate) * 12000 * (1 - i / n), true);
-        return Promise.resolve(new Blob([buf], { type: 'audio/wav' }));
-    }
-    return new Promise(resolve => {
-        const c = Object.assign(document.createElement('canvas'), { width: 320, height: 180 }), g = c.getContext('2d');
-        if (!c.captureStream || !window.MediaRecorder) return resolve(null);   // sin soporte: se guarda sin archivo
-        const rec = new MediaRecorder(c.captureStream(15)), chunks = [];
-        rec.ondataavailable = e => chunks.push(e.data);
-        rec.onstop = () => resolve(new Blob(chunks, { type: rec.mimeType || 'video/webm' }));
-        rec.start();
-        let f = 0;
-        const timer = setInterval(() => {
-            g.fillStyle = `hsl(${f * 12},70%,45%)`; g.fillRect(0, 0, 320, 180);
-            g.fillStyle = '#fff'; g.font = '24px sans-serif'; g.textAlign = 'center'; g.fillText('ClipDrop demo', 160, 98);
-            if (++f > 20) { clearInterval(timer); rec.stop(); }
-        }, 66);
-    });
-}
-
 // Punto único para guardar: metadatos en "gallery" + Blob en "files" (misma transacción)
 async function saveItem(meta, file) {   // file: Blob, o { id, parts, size, mime } si se guardó por partes
     const now = Date.now(), chunked = !!(file && file.parts);
-    const id = chunked ? file.id : now;
+    const id = chunked ? file.id : mediaId();
     const item = { ...meta, id, createdAt: now, hasFile: !!file, mime: file ? (file.mime || file.type || '') : '', size: file ? file.size : 0 };
     try {
         await txn(['gallery', 'files'], 'readwrite', t => {
@@ -467,7 +428,7 @@ async function saveItem(meta, file) {   // file: Blob, o { id, parts, size, mime
         persistError(e); if (file) item.blob = file;   // sin BD: el archivo queda solo en memoria
     }
     galleryItems.unshift(item);
-    currentGalleryFilter = item.type; galShown = GAL_PAGE;
+    resetSelection(); currentGalleryFilter = item.type; galPref.set('cd_tab', item.type); galShown = GAL_PAGE;
     renderGallery();
     enrichAndPersist(item);
     return item;
@@ -476,15 +437,14 @@ async function saveItem(meta, file) {   // file: Blob, o { id, parts, size, mime
 async function saveToGallery(formatId) {
     const m = currentMedia, f = m && m.formats.find(x => x.id === formatId);
     if (!f || downloading) return;
-    if (f.fileUrl && f.size && !(await hasRoom(f.size))) { alert('No hay espacio suficiente en el dispositivo para este archivo.'); return; }
-    if (f.size > 200e6 && !confirm('Este archivo pesa ' + fmtMB(f.size) + ' y puede consumir datos y espacio. ¿Continuar?')) return;
     downloading = true;
+    if (f.fileUrl && f.size && !(await hasRoom(f.size))) { downloading = false; toast('No hay espacio suficiente en el dispositivo.'); return; }
+    if (f.size > 200e6 && !confirm('Este archivo pesa ' + fmtMB(f.size) + ' y puede consumir datos y espacio. ¿Continuar?')) { downloading = false; return; }
     downloadCtl = new AbortController();
     try {
         setDlStatus('Preparando…', true);
-        const file = f.fileUrl
-            ? await fetchToStore(f.fileUrl, p => setDlStatus(p == null ? 'Descargando…' : 'Descargando ' + Math.round(p * 100) + '%', true), downloadCtl.signal)
-            : await demoBlob(f.type);
+        if (!f.fileUrl) throw new Error('Archivo no disponible.');
+        const file = await fetchToStore(f.fileUrl, p => setDlStatus(p == null ? 'Descargando…' : 'Descargando ' + Math.round(p * 100) + '%', true), downloadCtl.signal);
         setDlStatus('Guardando en el dispositivo…');
         const saved = await saveItem({ type: f.type, title: m.title + ' (' + f.label + ')', thumb: m.thumb || placeholderThumb(f.type), ...(m.thumbData ? { lthumb: m.thumbData, lsrc: 'cover' } : {}), source: m.url, quality: f.label, ext: f.ext, author: m.author || '' }, file);
         switchTab('gallery');
@@ -500,6 +460,26 @@ async function saveToGallery(formatId) {
 
 
 
+
+const LOCAL_TYPES = new Map([
+    ['image/jpeg','photo'], ['image/png','photo'], ['image/webp','photo'], ['image/gif','photo'],
+    ['video/mp4','video'], ['video/webm','video'], ['audio/mpeg','audio'], ['audio/wav','audio'], ['audio/mp4','audio'], ['audio/ogg','audio']
+]);
+document.getElementById('importMedia').addEventListener('click', () => document.getElementById('mediaFiles').click());
+document.getElementById('mediaFiles').addEventListener('change', async e => {
+    const files = [...e.target.files]; e.target.value = '';
+    const button = document.getElementById('importMedia'); button.disabled = true;
+    let added = 0, skipped = 0;
+    try {
+        for (const file of files) {
+            const type = LOCAL_TYPES.get(file.type);
+            if (!type || !file.size || !(await hasRoom(file.size)) || galleryItems.some(it => it.localKey === file.name + ':' + file.size + ':' + file.lastModified)) { skipped++; continue; }
+            await saveItem({ type, title: file.name.replace(/\.[^.]+$/, ''), thumb: placeholderThumb(type), ext: file.name.split('.').pop().replace(/[^a-z0-9]/gi, ''), localKey: file.name + ':' + file.size + ':' + file.lastModified, quality: 'Archivo local' }, file);
+            added++;
+        }
+    } catch { toast('Algunos archivos no pudieron guardarse.'); }
+    finally { button.disabled = false; toast(added + ' archivo(s) añadidos' + (skipped ? ' · ' + skipped + ' omitidos' : '')); }
+});
 
 let currentObjectUrl = null;
 
@@ -654,12 +634,17 @@ function selectPlan(plan) {
     document.getElementById('planAnnual').className = plan === 'annual' ? "p-3.5 bg-brand-dark rounded-2xl border-2 border-emerald-400 relative cursor-pointer shadow-lg shadow-emerald-500/10 transition-all flex items-center justify-between" : "p-3.5 bg-brand-dark rounded-2xl border border-brand-border relative cursor-pointer hover:border-amber-400/50 transition-all flex items-center justify-between";
 }
 
-function openHistoryModal() { document.getElementById('historyModal').classList.remove('hidden'); }
+function openHistoryModal() {
+    const list = document.getElementById('historyList');
+    const files = galleryItems.filter(it => it.hasFile).slice(0, 50);
+    list.innerHTML = files.length ? files.map(it => `<div class="p-3 bg-brand-dark rounded-xl border border-brand-border flex items-center gap-3"><div class="min-w-0 flex-1"><p class="font-bold text-xs break-words">${esc(it.title)}</p><p class="text-xs text-gray-400">${esc(new Date(it.createdAt).toLocaleDateString())}</p></div><button class="cd-btn" data-action="redownload" data-arg="${it.id}">Guardar copia</button></div>`).join('') : '<p class="text-sm text-gray-400 py-4">Aún no hay archivos guardados.</p>';
+    document.getElementById('historyModal').classList.remove('hidden');
+}
 function openUltraModal() { document.getElementById('ultraModal').classList.remove('hidden'); }
 function openTutorialModal() { document.getElementById('tutorialModal').classList.remove('hidden'); }
 function openFaqModal() { document.getElementById('faqModal').classList.remove('hidden'); }
-function openFeedbackModal() { document.getElementById('feedbackModal').classList.remove('hidden'); }
-function openRatingModal() { document.getElementById('ratingModal').classList.remove('hidden'); }
+function openFeedbackModal() { document.getElementById('feedbackText').value = galPref.get('cd_feedback', ''); document.getElementById('feedbackModal').classList.remove('hidden'); }
+function openRatingModal() { setRating(Number(galPref.get('cd_rating', '0'))); document.getElementById('ratingModal').classList.remove('hidden'); }
 
 function closeModal(id) {
     document.getElementById(id).classList.add('hidden');
@@ -673,28 +658,26 @@ function closeModal(id) {
 function submitFeedback() {
     const text = document.getElementById('feedbackText').value;
     if(!text.trim()) return;
-    alert("¡Muchas gracias por tus comentarios!");
+    toast('Comentario guardado en este dispositivo; todavía no hay envío al servidor.');
+    galPref.set('cd_feedback', text.slice(0, 2000));
     document.getElementById('feedbackText').value = '';
     closeModal('feedbackModal');
 }
 
 function setRating(stars) {
+    galPref.set('cd_rating', String(stars));
     const starBtns = document.querySelectorAll('.star-btn');
     starBtns.forEach((btn, idx) => {
         btn.className = idx < stars ? "fa-solid fa-star cursor-pointer hover:scale-125 transition-all star-btn text-amber-400" : "fa-regular fa-star cursor-pointer hover:scale-125 transition-all star-btn text-amber-400";
     });
 }
 
-function shareApp() {
-    if (navigator.share) {
-        navigator.share({
-            title: 'ClipDrop Web App',
-            text: 'Descarga videos sin marca de agua, audios y carruseles en HD.',
-            url: window.location.href,
-        });
-    } else {
-        alert("Enlace copiado al portapapeles para compartir.");
-    }
+async function shareApp() {
+    const url = location.origin + location.pathname;
+    try {
+        if (navigator.share) await navigator.share({ title: 'ClipDrop', url });
+        else { await navigator.clipboard.writeText(url); toast('Enlace copiado.'); }
+    } catch (e) { if (e.name !== 'AbortError') toast('No se pudo compartir el enlace.'); }
 }
 // ===== PWA: Service Worker + botón "Instalar app" =====
 if ('serviceWorker' in navigator) {
@@ -748,7 +731,7 @@ function toast(msg) {   // aviso breve, sin bloquear la pantalla
 async function saveToDevice(item, viaGesture = false) {
     try {
         const blob = item.blob || (item.hasFile ? await dbGetFile(item.id) : null);
-        if (!blob) { toast('Este elemento de ejemplo no tiene archivo para descargar.'); return false; }
+        if (!blob) { toast('Este elemento no tiene un archivo guardado.'); return false; }
         const ext = EXT_BY_MIME[String(blob.type).split(';')[0]] || String(item.ext || 'bin').toLowerCase();
         const name = (String(item.title || '').replace(/[\\/:*?"<>|]+/g, '').trim().slice(0, 90) || 'clipdrop') + '.' + ext;
         const file = new File([blob], name, { type: blob.type });
@@ -771,6 +754,39 @@ async function saveToDevice(item, viaGesture = false) {
 const GAL_TYPES = ['video', 'audio', 'photo'];
 const GAL_LABEL = { video: 'Videos', audio: 'Audios', photo: 'Imágenes' };
 const GAL_PAGE = 24;
+let selecting = false;
+const selectedMedia = new Set();
+function updateSelection() {
+    const btn = document.getElementById('selectMedia'), del = document.getElementById('deleteSelected');
+    btn.setAttribute('aria-pressed', String(selecting));
+    btn.textContent = selecting ? 'Cancelar selección' : 'Seleccionar';
+    del.classList.toggle('hidden', !selecting);
+    del.disabled = !selectedMedia.size; del.textContent = 'Eliminar (' + selectedMedia.size + ')';
+}
+function resetSelection() { selecting = false; selectedMedia.clear(); updateSelection(); }
+document.getElementById('selectMedia').addEventListener('click', () => {
+    selecting = !selecting; selectedMedia.clear(); updateSelection(); renderGallery();
+});
+document.getElementById('deleteSelected').addEventListener('click', async () => {
+    const ids = [...selectedMedia];
+    if (!ids.length || !confirm('¿Eliminar ' + ids.length + ' archivo(s) de esta galería?')) return;
+    try { await dbDelete(ids); }
+    catch (e) { persistError(e); toast('No se pudo eliminar la selección.'); return; }
+    if (ids.includes(audioId)) stopAudio();
+    galleryItems = galleryItems.filter(it => !ids.includes(it.id));
+    resetSelection(); renderGallery(); toast('Archivos eliminados.');
+});
+document.getElementById('galleryContainer').addEventListener('change', e => {
+    if (!e.target.matches('.cd-selection-toggle')) return;
+    const id = Number(e.target.dataset.selectId);
+    if (e.target.checked) selectedMedia.add(id); else selectedMedia.delete(id);
+    e.target.closest('[data-id]')?.classList.toggle('selected', e.target.checked);
+    updateSelection();
+});
+document.getElementById('galleryContainer').addEventListener('click', e => {
+    if (e.target.matches('.cd-selection-toggle')) e.stopPropagation();
+});
+
 let galleryReady = false, galQuery = '', galShown = GAL_PAGE, galList = [];
 const galOpenTags = new Set();
 const galPref = {
@@ -845,7 +861,7 @@ function audioCard(it, i, anim) {
 }
 
 const cardFor = (it, i, anim) => (it.type === 'audio' ? audioCard : it.type === 'photo' && galViewEff() === 'grid' ? photoTile : mediaCard)(it, i, anim);
-const GAL_AD = `<div class="cd-ad"><span><b class="text-amber-300">PATROCINADO</b> · Pack de transiciones para editores v2.0 disponible</span><button class="text-brand-accent font-bold whitespace-nowrap" data-action="openUltraModal">Quitar anuncios</button></div>`;
+const GAL_AD = `<div class="cd-ad"><span><b class="text-amber-300">PUBLICIDAD</b> · Espacio reservado</span><button class="text-brand-accent font-bold whitespace-nowrap" data-action="openUltraModal">Ver ULTRA</button></div>`;
 
 // ── Pestañas, resumen y render con carga progresiva ──
 function paintGalTabs() {
@@ -871,7 +887,7 @@ function galEmpty() {
     const label = GAL_LABEL[currentGalleryFilter].toLowerCase(), q = galQuery.trim();
     return `<div class="cd-empty"><div class="ic"><i class="fa-solid ${q ? 'fa-magnifying-glass' : 'fa-cloud-arrow-down'}"></i></div>
         <p class="font-bold text-sm">${q ? 'Sin resultados' : 'Aún no tienes ' + label}</p>
-        <p class="text-xs text-gray-500">${q ? 'Prueba con otra palabra o etiqueta.' : 'Pega un enlace en Descargar y aparecerá aquí.'}</p>
+        <p class="text-xs text-gray-500">${q ? 'Prueba con otra palabra o etiqueta.' : 'Importa archivos o guarda contenido autorizado desde Descargar.'}</p>
         ${q ? '' : '<button class="cd-btn" data-action="switchTab" data-arg="downloader">Ir a Descargar</button>'}</div>`;
 }
 
@@ -882,6 +898,14 @@ function galAppend(from, to, anim) {
         if (i === 5 && galList.length > 6) html += GAL_AD;   // un solo aviso discreto, en la primera página
     }
     galEl('galleryContainer').insertAdjacentHTML('beforeend', html);
+    if (selecting) for (const card of galEl('galleryContainer').querySelectorAll('[data-id]:not(.selectable)')) {
+        card.classList.add('selectable');
+        const id = Number(card.dataset.id), checkbox = document.createElement('input');
+        checkbox.type = 'checkbox'; checkbox.className = 'cd-selection-toggle'; checkbox.dataset.selectId = String(id);
+        checkbox.checked = selectedMedia.has(id); checkbox.setAttribute('aria-label', 'Seleccionar ' + (itemById(id)?.title || 'archivo'));
+        card.classList.toggle('selected', checkbox.checked); card.prepend(checkbox);
+    }
+
     if (galObserver) { const s = galEl('galSentinel'); galObserver.unobserve(s); galObserver.observe(s); }   // vuelve a comprobar si hace falta otra página
 }
 
@@ -904,7 +928,8 @@ const galObserver = typeof IntersectionObserver === 'function' ? new Intersectio
 }, { rootMargin: '600px 0px' }) : null;
 if (galObserver) galObserver.observe(galEl('galSentinel'));
 
-function refreshCard(it) {   // actualiza una sola tarjeta sin repintar la lista (sin parpadeo)
+function refreshCard(it) {
+    if (selecting) return;   // actualiza una sola tarjeta sin repintar la lista (sin parpadeo)
     if (!it) return;
     if (it.type !== currentGalleryFilter) { paintGalTabs(); return; }
     const el = document.querySelector(`#galleryContainer [data-id="${it.id}"]`);
@@ -918,6 +943,7 @@ function galPickTab() {
 }
 
 function filterGallery(type) {
+    resetSelection();
     currentGalleryFilter = GAL_TYPES.includes(type) ? type : 'video';
     galPref.set('cd_tab', currentGalleryFilter);
     galShown = GAL_PAGE;
@@ -929,31 +955,33 @@ function toggleTags(id) { if (galOpenTags.has(id)) galOpenTags.delete(id); else 
 let galTimer = 0;
 galEl('galSearch').addEventListener('input', (e) => {   // búsqueda instantánea sobre los metadatos en memoria
     clearTimeout(galTimer);
-    galTimer = setTimeout(() => { galQuery = e.target.value; galShown = GAL_PAGE; galEl('galSearchClear').classList.toggle('hidden', !galQuery); renderGallery(); }, 90);
+    galTimer = setTimeout(() => { resetSelection(); galQuery = e.target.value; galShown = GAL_PAGE; galEl('galSearchClear').classList.toggle('hidden', !galQuery); renderGallery(); }, 90);
 });
 function clearSearch() {
     const s = galEl('galSearch');
-    s.value = ''; galQuery = ''; galShown = GAL_PAGE;
+    resetSelection(); s.value = ''; galQuery = ''; galShown = GAL_PAGE;
     galEl('galSearchClear').classList.add('hidden');
     renderGallery(); s.focus();
 }
 
 // ── Borrado ──
-function deleteGalleryItem(id) {
+async function deleteGalleryItem(id) {
+    if (itemById(id)?.blob) { /* elemento solo en memoria */ } else try { await dbDelete([id]); } catch (e) { persistError(e); toast('No se pudo borrar del almacenamiento.'); return false; }
     if (audioId === id) stopAudio();
     galleryItems = galleryItems.filter((i) => i.id !== id);
-    dbDelete([id]).catch(persistError);
+
     if (galEl('lightbox').classList.contains('open')) {
         lbIds = lbIds.filter((x) => x !== id);
         if (!lbIds.length) closeLightbox(); else { lbIndex = Math.min(lbIndex, lbIds.length - 1); showLb(); }
     }
-    renderGallery();
+    renderGallery(); return true;
 }
-function executeCategoryClear() {
+async function executeCategoryClear() {
     const ids = galleryItems.filter((i) => i.type === currentGalleryFilter).map((i) => i.id);
+    try { await dbDelete(ids); } catch (e) { if (!galleryItems.filter(i => ids.includes(i.id)).every(i => i.blob)) { persistError(e); toast('No se pudo borrar del almacenamiento.'); return; } }
     if (ids.includes(audioId)) stopAudio();
     galleryItems = galleryItems.filter((i) => i.type !== currentGalleryFilter);
-    dbDelete(ids).catch(persistError);
+
     renderGallery();
     toast(ids.length ? `${GAL_LABEL[currentGalleryFilter]} eliminados` : 'No había nada que vaciar');
 }
@@ -992,7 +1020,9 @@ function setSheet(open) {
     const s = galEl('sheet');
     s.classList.toggle('open', open);
     s.setAttribute('aria-hidden', String(!open));
+    s.inert = !open;
     if (!open) s.style.transform = '';
+    else s.querySelector('button')?.focus({ preventScroll: true });
 }
 function openSheet(id) { galSheetId = id; galSheetMode = 'actions'; paintSheet(); setSheet(true); }
 function closeSheet() { setSheet(false); }
@@ -1008,7 +1038,7 @@ function sheetEdit() { const it = itemById(galSheetId); closeSheet(); closeLight
 function sheetDownload() { const it = itemById(galSheetId); closeSheet(); if (it) saveToDevice(it, true); }
 function sheetDelete() { galSheetMode = 'confirm'; paintSheet(); }
 function sheetCancel() { if (galSheetMode === 'clear') closeSheet(); else { galSheetMode = 'actions'; paintSheet(); } }
-function sheetConfirmDelete() { const id = galSheetId; closeSheet(); deleteGalleryItem(id); toast('Archivo eliminado'); }
+async function sheetConfirmDelete() { const id = galSheetId; closeSheet(); if (await deleteGalleryItem(id)) toast('Archivo eliminado'); }
 function sheetConfirmClear() { closeSheet(); executeCategoryClear(); }
 
 (() => {   // arrastrar el asa hacia abajo cierra la hoja
@@ -1224,7 +1254,7 @@ async function enrichAndPersist(it) {
     try {
         if (!(await enrichItem(it))) return;
         const { blob, ...meta } = it;   // el archivo vive en "files"/"parts": aquí solo van los metadatos
-        await tx('gallery', 'readwrite', (s) => s.put(meta));
+        await tx('gallery', 'readwrite', (s) => { const req = s.get(it.id); req.onsuccess = () => { if (req.result && galleryItems.includes(it)) s.put(meta); }; });
     } catch (e) { /* sin BD: la miniatura queda en memoria */ }
     refreshCard(it);
 }
@@ -1238,7 +1268,7 @@ async function backfillMeta() {   // elementos guardados antes de esta versión:
 // ── Teclado y altura de la cabecera ──
 document.addEventListener('keydown', (e) => {
     const sheetOpen = galEl('sheet').classList.contains('open'), lbOpen = galEl('lightbox').classList.contains('open');
-    if (e.key === 'Escape') { if (sheetOpen) closeSheet(); else if (lbOpen) closeLightbox(); }
+    if (e.key === 'Escape') { if (sheetOpen) closeSheet(); else if (lbOpen) closeLightbox(); else { const modal = [...document.querySelectorAll('[id$=Modal]')].find(x => !x.classList.contains('hidden')); if (modal) closeModal(modal.id); else { toggleDrawer(false); closeNotifications(); } } }
     else if (lbOpen && e.key === 'ArrowRight') lbNext();
     else if (lbOpen && e.key === 'ArrowLeft') lbPrev();
     else if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.matches && e.target.matches('[role="button"][data-action]')) { e.preventDefault(); e.target.click(); }
@@ -1255,11 +1285,11 @@ const ACTIONS = {
     switchTab, toggleDrawer, closeModal, openUltraModal, openTutorialModal, openRatingModal, openHistoryModal, openFeedbackModal, openFaqModal, toggleNotifications, closeNotifications, markAllRead, shareApp, installApp, filterGallery, setGalleryLayout, promptClearGallery, executeCategoryClear, playMedia, deleteGalleryItem, setRatio, saveCrop, cropReset, setRating, submitFeedback, selectPlan, processDownload, pasteClipboard, clearInput, cancelDownload, openSheet, closeSheet, sheetPlay, sheetShare, sheetEdit, sheetDownload, sheetDelete, sheetCancel, sheetConfirmDelete, sheetConfirmClear, openLightbox, closeLightbox, lbPrev, lbNext, lbShare, lbEdit, lbDownload, lbMore, toggleAudio, toggleTags, clearSearch,
     openLink: url => window.open(url, '_blank', 'noopener'),
     redownload: id => {   // el historial de ejemplo no trae id; la galería sí
-        if (id === undefined) { alert('Iniciando re-descarga...'); return; }
+        if (id === undefined) { toast('No hay archivo disponible.'); return; }
         const item = galleryItems.find(i => i.id === id);
         if (item) saveToDevice(item, true);
     },
-    subscribe: () => alert('Iniciando suscripción elegida...')
+    subscribe: () => toast('Las suscripciones todavía no están disponibles.')
 };
 const parseArg = v => v === undefined ? undefined : v === 'true' ? true : v === 'false' ? false : /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v;
 
@@ -1271,7 +1301,17 @@ document.addEventListener('click', e => {
     if (el.dataset.closeModal) closeModal(el.dataset.closeModal);
 });
 
-document.getElementById('urlInput').addEventListener('input', handleUrlInputChange);
+const urlField = document.getElementById('urlInput');
+urlField.addEventListener('input', handleUrlInputChange);
+urlField.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); processDownload(); } });
+urlField.addEventListener('paste', e => { if (!document.getElementById('autoPasteToggle').checked) return; const text = e.clipboardData?.getData('text'); if (text) { e.preventDefault(); urlField.value = pastedLink(text); handleUrlInputChange(); } });
+const autoPaste = document.getElementById('autoPasteToggle');
+autoPaste.checked = galPref.get('cd_auto_paste', '1') === '1';
+autoPaste.addEventListener('change', () => galPref.set('cd_auto_paste', autoPaste.checked ? '1' : '0'));
+if (galPref.get('cd_notif_read_v03', '0') === '1') document.getElementById('notifBadge')?.classList.add('hidden');
+const shortcut = new URLSearchParams(location.search).get('tab');
+switchTab(shortcut === 'gallery' || shortcut === 'music' ? shortcut : 'downloader');
+
 
 // 'error' no burbujea: se escucha en la fase de captura para las miniaturas con data-fallback
 document.addEventListener('error', e => {
@@ -1284,5 +1324,4 @@ document.querySelectorAll('img[data-fallback]').forEach(img => {   // por si el 
 
 // Con backend: calienta el servidor al abrir la app (los planes gratuitos lo duermen tras unos minutos sin uso).
 // Sin backend: el chip muestra «· demo» para saber que se usan archivos de prueba.
-if (DOWNLOAD_API) fetch(DOWNLOAD_API + '/health', { credentials: 'omit' }).catch(() => {});
-else document.getElementById('platformChip').textContent += ' · demo';
+if (!DOWNLOAD_API) document.getElementById('platformChip').textContent += ' · API sin configurar';

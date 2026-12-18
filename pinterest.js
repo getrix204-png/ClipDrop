@@ -1,6 +1,6 @@
 // Pinterest: los VIDEOS los resuelve yt-dlp; las IMÁGENES y los GIF se resuelven con los metadatos Open Graph públicos
 // del pin y comprobando en el CDN (i.pinimg.com) qué variante existe: GIF animado, imagen original o, si no, la del og:image.
-import { config } from './config.js';
+import { config } from './server-config.js';
 import { HttpError } from './errors.js';
 import { clip } from './formats.js';
 import { readText, request } from './net.js';

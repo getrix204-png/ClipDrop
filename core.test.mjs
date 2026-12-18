@@ -51,7 +51,7 @@ test('YouTube Shorts: plataforma propia, sin 4K', () => {
   assert.deepEqual(ids('shorts', youtube), ['v1080', 'v720', 'v480', 'a320', 'a128']);
 });
 test('IPs privadas bloqueadas (SSRF)', () => {
-  assert.ok(['127.0.0.1', '10.1.2.3', '172.16.0.1', '169.254.169.254', '100.64.0.1', '::1', '::ffff:192.168.0.5', 'fd00::1', 'fe80::1'].every(isPrivateIp));
+  assert.ok(['127.0.0.1', '10.1.2.3', '172.16.0.1', '169.254.169.254', '100.64.0.1', '::1', '::ffff:192.168.0.5', 'fd00::1', 'fe80::1', '::ffff:7f00:1', '224.0.0.1', '198.18.0.1', '2001:db8::1', '::'].every(isPrivateIp));
   assert.ok(!['8.8.8.8', '172.32.0.1', '2606:4700::1111'].some(isPrivateIp));
 });
 test('errores de yt-dlp → estados y códigos claros', () => {
